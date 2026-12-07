@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FB ADS PRO - Thong ke & danh gia
 // @namespace    https://github.com/datphuho88-dev/tampermonkey-scripts
-// @version      1.0.1
+// @version      1.0.2
 // @description  Compact Ads Manager dashboard, campaign highlight, Google Sheets export
 // @match        https://adsmanager.facebook.com/adsmanager/manage/*
 // @run-at       document-idle
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const VERSION='1.0.1', RAW='https://raw.githubusercontent.com/datphuho88-dev/tampermonkey-scripts/main/FB-ADS-PRO.user.js';
+  const VERSION='1.0.2', RAW='https://raw.githubusercontent.com/datphuho88-dev/tampermonkey-scripts/main/FB-ADS-PRO.user.js';
   const KEY='__FB_ADS_PRO__', scope=globalThis;
   if(scope[KEY]) scope[KEY].destroy();
   const read=(k,d)=>GM_getValue('fbadspro.'+k,d), save=(k,v)=>GM_setValue('fbadspro.'+k,v);
@@ -88,7 +88,16 @@
       const s=node.nodeValue.trim(), el=node.parentElement;
       if(!s||!el||el.closest('script,style,noscript,textarea,select,svg,#fbads-pro-root'))continue;
       range.selectNodeContents(node);
-      const r=range.getBoundingClientRect();
+      const raw=range.getBoundingClientRect();
+      let left=raw.left,right=raw.right,top=raw.top,bottom=raw.bottom;
+      for(let e=el,depth=0;e&&e!==document.body&&depth<12;e=e.parentElement,depth++){
+        const b=e.getBoundingClientRect();
+        if(left>=b.left-2&&right<=b.right+2&&top>=b.top-2&&bottom<=b.bottom+2)continue;
+        const st=getComputedStyle(e);
+        if(/hidden|clip|scroll|auto/.test(st.overflowX)){left=Math.max(left,b.left);right=Math.min(right,b.right);}
+        if(/hidden|clip|scroll|auto/.test(st.overflowY)){top=Math.max(top,b.top);bottom=Math.min(bottom,b.bottom);}
+      }
+      const r={left,right,top,bottom,width:right-left,height:bottom-top};
       if(r.width<1||r.height<1||r.bottom<0||r.top>innerHeight||r.right<0||r.left>innerWidth)continue;
       if(getComputedStyle(el).visibility==='hidden')continue;
       items.push({s,el,r,x:r.left+r.width/2,y:r.top+r.height/2});
@@ -115,6 +124,17 @@
       if(Math.abs(v.r.top+v.r.height/2-headerY)>32)continue;
       if(!candidates.some(a=>label(a.s)===k&&Math.abs(a.r.left-v.r.left)<35))candidates.push({s:txt(v.el),el:v.el,r:v.r,x:v.r.left+v.r.width/2,y:v.r.top+v.r.height/2,kind:k});
     }
+    for(const t of [...candidates]){
+      for(let e=t.el.parentElement,depth=0;e&&depth<5;e=e.parentElement,depth++){
+        const r=e.getBoundingClientRect();
+        if(r.height>100||r.width>550)break;
+        const s=txt(e), k=label(s);
+        if(k&&k!==label(t.s)&&Math.abs(r.top+r.height/2-headerY)<35){
+          candidates.push({s,el:e,r,x:r.left+r.width/2,y:r.top+r.height/2,kind:k,full:true});
+          break;
+        }
+      }
+    }
     candidates.push({...sh,kind:'spend'});
     function headerBox(t){
       let best=t.r;
@@ -134,7 +154,15 @@
     for(const t of candidates){
       const k=t.kind||label(t.s);if(!k)continue;
       const r=headerBox(t);
-      const score=Math.abs(t.y-headerY)+(k==='name'&&t.r.left>=sh.r.left?1000:0);
+      if(k==='results'){
+        let nested=false;
+        for(let e=t.el.parentElement,d=0;e&&d<5;e=e.parentElement,d++){
+          const er=e.getBoundingClientRect();if(er.height>100||er.width>550)break;
+          if(label(txt(e))==='cost'){nested=true;break;}
+        }
+        if(nested)continue;
+      }
+      const score=Math.abs(t.y-headerY)-(t.full?8:0)+(k==='name'&&t.r.left>=sh.r.left?1000:0);
       if(!picked.has(k)||score<picked.get(k).score)picked.set(k,{k,t,r,score});
     }
     const sorted=[...picked.values()].sort((a,b)=>a.r.left-b.r.left);
@@ -192,9 +220,15 @@
       // A switch can identify the enabled state when the delivery label is absent.
       if(active===null&&toggles.length===1&&toggles[0].hasAttribute('aria-checked'))active=toggles[0].getAttribute('aria-checked')==='true';
       const resultRaw=textFor('results'),costRaw=textFor('cost'),budgetRaw=textFor('budget');
-      const message=/cuoc tro chuyen|bat dau cuoc tr|tin nhan|messag|conversation/.test(norm(resultRaw+' '+costRaw));
-      const metric=(k,decimal=false)=>{const s=textFor(k);return numberStart.test(first(s))?parse(s,decimal):null;};
-      const n=metric('results')??(/^[-—–]+$/.test(first(resultRaw))?0:null);
+      const metric=(k,decimal=false)=>{
+        const values=by(k).filter(a=>Math.abs(a.y-t.y)<=Math.min(15,step*.43)&&/^(?:[-−]?\d[\d.,\s]*(?:[₫đd%])?|[—–-]+)$/i.test(a.s.trim()));
+        values.sort((a,b)=>Math.abs(a.y-t.y)-Math.abs(b.y-t.y)||b.x-a.x);
+        if(values.length)return parse(values[0].s,decimal);
+        const s=textFor(k);return numberStart.test(first(s))?parse(s,decimal):null;
+      };
+      const metaCost=metric('cost');
+      const resultDash=by('results').some(a=>Math.abs(a.y-t.y)<=Math.min(15,step*.43)&&/^[-—–]+$/.test(a.s.trim()));
+      const {message,n,resultSource}=resolveResult({name,resultRaw,costRaw,spend,metaCost,n:metric('results')??(resultDash||/^[-—–]+$/.test(first(resultRaw))?0:null)});
       const id=(String(link?.getAttribute('href')||'').match(/(?:campaign_id|adset_id|ad_id|selected_campaign_ids|selected_adset_ids|selected_ad_ids)=(\d+)/)||[])[1]||t.el.closest('[data-row-key]')?.getAttribute('data-row-key')||'';
       const key=id?'id:'+id:'row:'+Math.round(t.y)+':'+name;
       if(used.has(key))continue;used.add(key);
@@ -213,9 +247,25 @@
       // If the grid has a real row container, highlight the full row as well.
       const row=t.el.closest('[role="row"],tr,[data-row-key]');
       if(row){const rr=row.getBoundingClientRect();if(rr.height>8&&rr.height<Math.max(80,step+15))cells.push(row);}
-      out.push({key,id,name,active,delivery,spend:spend??0,n,message,budget:metric('budget'),daily:/hang ngay|daily/.test(norm(budgetRaw)),cost:metric('cost'),frequency:metric('frequency',true),ctr:metric('ctr',true),cpc:metric('cpc'),cpm:metric('cpm'),reach:metric('reach'),impressions:metric('impressions'),clicks:metric('clicks'),nc,cells});
+      out.push({key,id,name,active,delivery,spend:spend??0,n,message,resultSource,budget:metric('budget'),daily:/hang ngay|daily/.test(norm(budgetRaw)),cost:metaCost,frequency:metric('frequency',true),ctr:metric('ctr',true),cpc:metric('cpc'),cpm:metric('cpm'),reach:metric('reach'),impressions:metric('impressions'),clicks:metric('clicks'),nc,cells});
     }
     return {out,cols};
+  }
+  function resolveResult({name,resultRaw,costRaw,spend,metaCost,n}){
+    const label=norm(resultRaw+' '+costRaw);
+    const explicitMessage=/cuoc tro chuyen|bat dau cuoc tr|tin nhan|messag|conversation|luot bat dau cuoc|tren moi luot bat dau/.test(label);
+    const other=/khach hang tiem nang|lead|luot nhap|link click|luot mua|purchase|luot xem|video view|luot tuong tac|engagement|landing page|luot hien thi|impression/.test(label);
+    const nameMessage=/tin nhan|messag|conversation|(?:^|\s)ads\s+\d+\s+tin(?:\s|$)/.test(norm(name));
+    let resultSource='column';
+    const q=spend>0&&metaCost>0?spend/metaCost:null;
+    const rounded=q===null?null:Math.round(q);
+    const agrees=rounded!==null&&rounded>=1&&Math.abs(spend-rounded*metaCost)<=Math.max(1,rounded);
+    if(agrees&&(n===null||n!==rounded)&&!other&&(explicitMessage||nameMessage)){
+      n=rounded;resultSource='spend/cost';
+    }
+    const message=explicitMessage||(!other&&nameMessage&&n!==null&&(n===0||agrees&&n===rounded));
+    if(message&&!explicitMessage)resultSource=resultSource==='spend/cost'?'spend/cost + name':'column + name';
+    return {message,n,resultSource};
   }
   function scan(force=false){
     if(destroyed)return;
@@ -237,13 +287,13 @@
       if(spend===null&&!/^[-—–]+$/.test(first(rawSpend)))continue;
       const delivery=get('delivery'), nd=norm(delivery), resultsRaw=get('results');
       const active=/dang hoat dong|active|learning|dang tim hieu/.test(nd)&&!/khong hoat dong|inactive|not active/.test(nd)?true:/dang tat|off|paused|completed|da hoan thanh|inactive/.test(nd)?false:null;
-      const message=/cuoc tro chuyen|bat dau cuoc tr|tin nhan|messag|conversation/.test(norm(resultsRaw+' '+get('cost')));
-      const resultNum=parse(resultsRaw), n=resultNum??(/^[-—–]+$/.test(first(resultsRaw))?0:null);
+      const resultNum=parse(resultsRaw);
+      const {message,n,resultSource}=resolveResult({name,resultRaw:resultsRaw,costRaw:get('cost'),spend,metaCost:parse(get('cost')),n:resultNum??(/^[-—–]+$/.test(first(resultsRaw))?0:null)});
       const budgetRaw=get('budget'), budget=parse(budgetRaw), daily=/hang ngay|daily/.test(norm(budgetRaw));
       const href=anchor?.getAttribute('href')||'', id=(href.match(/(?:campaign_id|adset_id|ad_id|selected_campaign_ids|selected_adset_ids|selected_ad_ids)=(\d+)/)||[])[1]||nc.closest('[data-row-key]')?.getAttribute('data-row-key')||'';
       const key=id?'id:'+id:'row:'+Math.round(y)+':'+name;
       if(seen.has(key))continue;seen.add(key);
-      const r={key,id,name,active,delivery,spend:spend??0,n,message,budget,daily,cost:parse(get('cost')),frequency:parse(get('frequency'),true),ctr:parse(get('ctr'),true),cpc:parse(get('cpc')),cpm:parse(get('cpm')),reach:parse(get('reach')),impressions:parse(get('impressions')),clicks:parse(get('clicks')),nc,cells};
+      const r={key,id,name,active,delivery,spend:spend??0,n,message,resultSource,budget,daily,cost:parse(get('cost')),frequency:parse(get('frequency'),true),ctr:parse(get('ctr'),true),cpc:parse(get('cpc')),cpm:parse(get('cpm')),reach:parse(get('reach')),impressions:parse(get('impressions')),clicks:parse(get('clicks')),nc,cells};
       out.push(r);
     }
     let mode='Grid', columns=h;
@@ -253,6 +303,10 @@
     const count=footer?parse(footer.match(/\d[\d.,]*/)?.[0]):null;
     warning='Đọc '+rows.length+(count?' / '+count:'')+' dòng · '+mode+' · Chỉ tính dữ liệu đang hiển thị.';
     if(!columns.results||!columns.delivery||!columns.budget)warning+=' Thiếu cột Kết quả / Phân phối / Ngân sách.';
+    const estimated=rows.filter(r=>r.message&&r.resultSource!=='column').length;
+    if(estimated)warning+=' '+estimated+' dòng đối chiếu tên/chi phí mỗi kết quả.';
+    const missing=rows.filter(r=>r.active===true&&(!r.message||r.n===null)).length;
+    if(missing)warning+=' '+missing+' QC chưa xác định Mess.';
     if(!rows.length)warning='Chưa đọc được dòng Meta ('+mode+'). Cột: '+Object.keys(columns).join(', ')+'. Đóng Tạo chế độ xem nếu đang mở rồi Quét.';
     if(force)status='Quét '+new Date().toLocaleTimeString('vi-VN');
     const sig=JSON.stringify([rows.map(({nc,cells,...r})=>r),warning,route()]);
@@ -283,12 +337,12 @@
     if(!cfg.collapsed){
       html+='<div class="body"><div class="tabs"><button data-act="main" class="'+(tab==='main'?'sel':'')+'">Tổng quan & Đánh giá</button><button data-act="detail" class="'+(tab==='detail'?'sel':'')+'">Chi tiết</button></div><div class="row"><select id="range" title="Đổi khoảng ngày trên Meta"><option value="">Khoảng Meta</option><option value="today">Hôm nay</option><option value="yesterday">Hôm qua</option><option value="3">3 ngày</option><option value="7">7 ngày</option><option value="30">30 ngày</option></select><span class="mut fill" title="'+esc(p)+'">'+esc(periodText)+'</span><span class="green">'+active+' chạy</span><button data-act="active" class="'+(cfg.active?'sel':'')+'">'+(cfg.active?'Đang chạy':'Tất cả')+'</button></div>';
       if(tab==='main'){
-        html+='<div class="kpi"><div><label>TỔNG ĐÃ TIÊU</label><div class="big gold">'+(rows.length?fmt(spent)+'đ':'—')+'</div><span class="mut">Mess </span><span class="mid">'+(msg.length?fmt(n):'—')+'</span></div><div><label>NGÂN SÁCH/NGÀY</label><div class="big green">'+(budgets.length?fmt(budget)+'đ':'—')+'</div><span class="mut">đ/Mess </span><span class="mid">'+(n?fmt(msgSpent/n):'—')+'</span></div></div><div class="row"><span class="mut">Mục tiêu/Mess</span><input id="target" type="number" min="1" style="width:100px" value="'+esc(cfg.target)+'"><span class="fill"></span><button data-act="filter:all">Tất cả</button></div><div class="bar">';
+        html+='<div class="kpi"><div><label>TỔNG ĐÃ TIÊU</label><div class="big gold">'+(rows.length?fmt(spent)+'đ':'—')+'</div><span class="mut">Mess </span><span class="mid">'+(msg.length?fmt(n)+(base.some(r=>r.active===true&&(!r.message||r.n===null))?'*':''):'—')+'</span></div><div><label>NGÂN SÁCH/NGÀY</label><div class="big green">'+(budgets.length?fmt(budget)+'đ':'—')+'</div><span class="mut">đ/Mess </span><span class="mid">'+(n?fmt(msgSpent/n):'—')+'</span></div></div><div class="row"><span class="mut">Mục tiêu/Mess</span><input id="target" type="number" min="1" style="width:100px" value="'+esc(cfg.target)+'"><span class="fill"></span><button data-act="filter:all">Tất cả</button></div><div class="bar">';
         for(const [k,label,c] of [['good','Đạt','green'],['watch','Theo dõi','gold'],['bad','Xem xét tắt','red'],['unknown','Thiếu DL','mut']])html+='<button data-act="filter:'+k+'" class="'+c+' '+(filter===k?'sel':'')+'"><strong>'+base.filter(r=>rank(r)===k).length+'</strong> '+label+'</button>';
         html+='</div><div class="th"><span>CHIẾN DỊCH</span><span class="num">Đã tiêu</span><span class="num">Mess</span><span class="num">đ/Mess ↑</span><span></span></div><div class="list">';
         const shown=base.filter(r=>filter==='all'||rank(r)===filter).sort((a,b)=>(price(a)??Infinity)-(price(b)??Infinity)||a.name.localeCompare(b.name));
         for(const r of shown){const i=rows.indexOf(r);html+='<div tabindex="0" role="button" class="ad '+(pinned===r.key?'pinned':'')+'" data-row="'+i+'" style="--tone:'+tone(r)+'"><span class="name" title="'+esc(r.name)+'">'+esc(r.name)+'</span><span class="num gold">'+fmt(r.spend)+'</span><span class="num">'+(r.message?fmt(r.n):'—')+'</span><span class="num cost">'+fmt(price(r))+'</span><span>'+(expanded===r.key?'⌃':'⌄')+'</span></div>';
-          if(expanded===r.key)html+='<div class="detail"><b>'+esc(r.name)+'</b><div class="detailgrid"><span>Ngân sách: '+fmt(r.budget)+(r.daily?'đ/ngày':'')+'</span><span>Tần suất: '+dec(r.frequency)+'</span><span>CTR link: '+dec(r.ctr)+(r.ctr===null?'':'%')+'</span><span>CPC link: '+fmt(r.cpc)+'</span><span>CPM: '+fmt(r.cpm)+'</span><span>Tiếp cận: '+fmt(r.reach)+'</span></div><div>Hôm nay / 3 ngày / 7 ngày: đổi khoảng Meta để xem</div><b style="color:'+tone(r)+'">'+esc(decision(r))+'</b></div>';
+          if(expanded===r.key)html+='<div class="detail"><b>'+esc(r.name)+'</b><div class="detailgrid"><span>Ngân sách: '+fmt(r.budget)+(r.daily?'đ/ngày':'')+'</span><span>Tần suất: '+dec(r.frequency)+'</span><span>CTR link: '+dec(r.ctr)+(r.ctr===null?'':'%')+'</span><span>CPC link: '+fmt(r.cpc)+'</span><span>CPM: '+fmt(r.cpm)+'</span><span>Tiếp cận: '+fmt(r.reach)+'</span><span>Nguồn Mess: '+esc(r.resultSource==='column'?'Cột kết quả':r.resultSource||'—')+'</span><span>Giá/kết quả Meta: '+fmt(r.cost)+'</span></div><div>Hôm nay / 3 ngày / 7 ngày: đổi khoảng Meta để xem</div><b style="color:'+tone(r)+'">'+esc(decision(r))+'</b></div>';
         }html+='</div>';
       }else{
         html+='<div class="th dt"><span>CHIẾN DỊCH</span><span class="num">Freq</span><span class="num">CTR%</span><span class="num">CPC</span><span class="num">CPM</span></div><div class="list">';
