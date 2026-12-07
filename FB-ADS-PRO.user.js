@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FB ADS PRO - Thong ke & danh gia
 // @namespace    https://github.com/datphuho88-dev/tampermonkey-scripts
-// @version      1.0.0
+// @version      1.0.1
 // @description  Compact Ads Manager dashboard, campaign highlight, Google Sheets export
 // @match        https://adsmanager.facebook.com/adsmanager/manage/*
 // @run-at       document-idle
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const VERSION='1.0.0', RAW='https://raw.githubusercontent.com/datphuho88-dev/tampermonkey-scripts/main/FB-ADS-PRO.user.js';
+  const VERSION='1.0.1', RAW='https://raw.githubusercontent.com/datphuho88-dev/tampermonkey-scripts/main/FB-ADS-PRO.user.js';
   const KEY='__FB_ADS_PRO__', scope=globalThis;
   if(scope[KEY]) scope[KEY].destroy();
   const read=(k,d)=>GM_getValue('fbadspro.'+k,d), save=(k,v)=>GM_setValue('fbadspro.'+k,v);
@@ -77,14 +77,154 @@
   }
   function route(){return location.pathname+'|'+(new URL(location.href).searchParams.get('act')||'')+'|'+(new URL(location.href).searchParams.get('date')||'')+'|'+(new URL(location.href).searchParams.get('insights_date')||'');}
   function period(){const u=new URL(location.href);return u.searchParams.get('insights_date')||u.searchParams.get('date')||'Khoang ngay dang xem';}
+
+  // Meta can render a virtualized DIV table without any gridcell/TD roles.
+  // Read its text and actual screen coordinates, not generated CSS class names.
+  function geometryRows(h){
+    const out=[], items=[], walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+    const range=document.createRange();
+    let node, scanned=0;
+    while((node=walker.nextNode())&&scanned++<45000){
+      const s=node.nodeValue.trim(), el=node.parentElement;
+      if(!s||!el||el.closest('script,style,noscript,textarea,select,svg,#fbads-pro-root'))continue;
+      range.selectNodeContents(node);
+      const r=range.getBoundingClientRect();
+      if(r.width<1||r.height<1||r.bottom<0||r.top>innerHeight||r.right<0||r.left>innerWidth)continue;
+      if(getComputedStyle(el).visibility==='hidden')continue;
+      items.push({s,el,r,x:r.left+r.width/2,y:r.top+r.height/2});
+    }
+    const extra={'hanh dong':'actions','actions':'actions','cai dat ghi nhan':'attribution','attribution setting':'attribution','ket thuc':'end','ends':'end','lich chay':'schedule','schedule':'schedule','xep hang chat luong':'quality','quality ranking':'quality','luot nhap (tat ca)':'allclicks','clicks (all)':'allclicks'};
+    function label(s){
+      const n=norm(s).replace(/[↑↓↕⇅▾▼]/g,'').trim();
+      if(extra[n])return extra[n];
+      for(const [k,arr] of Object.entries(labels)){
+        if(arr.some(a=>n===a||(k!=='name'&&a.length>7&&n.startsWith(a+' '))))return k;
+      }
+      return null;
+    }
+    const spends=items.filter(a=>label(a.s)==='spend'&&/^(so tien da chi tieu|amount spent|spend)$/.test(norm(a.s).replace(/[↑↓↕⇅▾▼]/g,'').trim()));
+    const sh=spends.sort((a,b)=>{
+      const score=t=>items.filter(x=>Math.abs(x.y-t.y)<24&&['name','budget','results','cost','delivery'].includes(label(x.s))).length;
+      return score(b)-score(a);
+    })[0] || (h.spend?{s:txt(h.spend.el),el:h.spend.el,r:h.spend.r,x:h.spend.r.left+h.spend.r.width/2,y:h.spend.r.top+h.spend.r.height/2}:null);
+    if(!sh)return {out,cols:{}};
+    const headerY=sh.y;
+    const candidates=items.filter(a=>Math.abs(a.y-headerY)<=Math.max(20,sh.r.height*.65)&&label(a.s));
+    // Use exact text candidates, plus semantic headers when present.
+    for(const [k,v] of Object.entries(h)){
+      if(Math.abs(v.r.top+v.r.height/2-headerY)>32)continue;
+      if(!candidates.some(a=>label(a.s)===k&&Math.abs(a.r.left-v.r.left)<35))candidates.push({s:txt(v.el),el:v.el,r:v.r,x:v.r.left+v.r.width/2,y:v.r.top+v.r.height/2,kind:k});
+    }
+    candidates.push({...sh,kind:'spend'});
+    function headerBox(t){
+      let best=t.r;
+      for(let e=t.el;e&&e!==document.body;e=e.parentElement){
+        const r=e.getBoundingClientRect();
+        if(r.height>90||r.width>550||r.left<t.r.left-35||r.right<t.r.right-2)break;
+        if(r.height<8||r.width<t.r.width-2)continue;
+        const n=norm(txt(e)).replace(/[↑↓↕⇅▾▼]/g,'').trim();
+        if(n!==norm(t.s).replace(/[↑↓↕⇅▾▼]/g,'').trim()&&label(n)!==(t.kind||label(t.s)))break;
+        // Never treat a container with multiple distinct header text nodes as one column.
+        if(items.some(q=>q.el!==t.el&&e.contains(q.el)&&label(q.s)&&label(q.s)!==(t.kind||label(t.s))&&Math.abs(q.y-headerY)<28))break;
+        best=r;
+      }
+      return best;
+    }
+    const picked=new Map();
+    for(const t of candidates){
+      const k=t.kind||label(t.s);if(!k)continue;
+      const r=headerBox(t);
+      const score=Math.abs(t.y-headerY)+(k==='name'&&t.r.left>=sh.r.left?1000:0);
+      if(!picked.has(k)||score<picked.get(k).score)picked.set(k,{k,t,r,score});
+    }
+    const sorted=[...picked.values()].sort((a,b)=>a.r.left-b.r.left);
+    const cols={};
+    for(let i=0;i<sorted.length;i++){
+      const a=sorted[i],next=sorted[i+1];
+      const left=Math.max(0,Math.min(a.r.left,a.t.r.left-5));
+      const right=next?Math.min(innerWidth+2,Math.max(left+10,Math.min(next.r.left,next.t.r.left-5))):Math.min(innerWidth+2,Math.max(a.r.right+5,a.t.r.left+155));
+      if(right-left>8)cols[a.k]={left,right,header:a.r};
+    }
+    if(!cols.name||!cols.spend||cols.name.left>=cols.spend.left)return {out,cols};
+    const inside=(t,k)=>{const c=cols[k];return c&&t.x>=c.left&&t.x<c.right;};
+    const minY=Math.max(sh.r.bottom,cols.name.header.bottom)-2;
+    const isFooter=t=>/^(ket qua tu|results from|tong cong|total)\b/.test(norm(t.s));
+    const footer=items.find(t=>t.y>minY&&inside(t,'name')&&isFooter(t));
+    const maxY=footer?footer.r.top-2:innerHeight;
+    const inName=items.filter(t=>t.y>minY&&t.y<maxY&&inside(t,'name')&&!isFooter(t)&&!label(t.s)&&!/^(bieu do|chinh sua|nhan ban|charts|edit|duplicate|xem them|more|tat ca|all|tao|create)$/.test(norm(t.s))&&!/^[\d.,\s–—-]+$/.test(t.s));
+    const linked=inName.filter(t=>t.el.closest('a,[role="link"]'));
+    // Most campaign names are links; use plain text too if no link is rendered.
+    let seeds=(linked.length>=2?linked:inName).sort((a,b)=>a.y-b.y||a.x-b.x);
+    const unique=[];
+    for(const t of seeds){
+      const same=unique.find(u=>Math.abs(u.y-t.y)<8);
+      if(!same)unique.push(t);
+      else if(t.s.length>same.s.length)unique[unique.indexOf(same)]=t;
+    }
+    seeds=unique.sort((a,b)=>a.y-b.y);
+    if(!seeds.length)return {out,cols};
+    const distances=seeds.slice(1).map((t,i)=>t.y-seeds[i].y).filter(d=>d>=18&&d<=120).sort((a,b)=>a-b);
+    const step=distances.length?distances[Math.floor(distances.length/2)]:40;
+    const numberStart=/^(?:[-−]?\d[\d.,\s]*|[—–-]+)(?:\s*[₫đd%]|\s*$)/i;
+    const used=new Set();
+    for(let i=0;i<seeds.length;i++){
+      const t=seeds[i], top=t.y-Math.min(12,step*.30), bottom=Math.min(maxY,i+1<seeds.length?seeds[i+1].y-Math.min(10,step*.25):t.y+Math.min(60,step*.80));
+      const band=items.filter(x=>x.y>=top&&x.y<bottom);
+      const by=k=>band.filter(x=>inside(x,k)).sort((a,b)=>a.y-b.y||a.x-b.x);
+      function textFor(k){
+        const arr=by(k);if(!arr.length)return '';
+        const lines=[];
+        for(const a of arr){
+          let ln=lines.find(l=>Math.abs(l.y-a.y)<4);
+          if(!ln){ln={y:a.y,parts:[]};lines.push(ln);}
+          if(!ln.parts.some(q=>q.s===a.s&&Math.abs(q.x-a.x)<3))ln.parts.push(a);
+        }
+        return lines.sort((a,b)=>a.y-b.y).map(l=>l.parts.sort((a,b)=>a.x-b.x).map(p=>p.s).join(' ')).join('\n');
+      }
+      const rawSpend=textFor('spend'), spend=parse(rawSpend);
+      if(!numberStart.test(first(rawSpend))||(spend===null&&!/^[-—–]+$/.test(first(rawSpend))))continue;
+      const link=t.el.closest('a,[role="link"]');
+      const name=first(link?.getAttribute('title')||t.el.getAttribute('title')||link?.getAttribute('aria-label')||txt(link)||t.s);
+      if(!name||isFooter({s:name}))continue;
+      const delivery=textFor('delivery'),nd=norm(delivery);
+      let active=/dang hoat dong|active|learning|dang tim hieu/.test(nd)&&!/khong hoat dong|inactive|not active/.test(nd)?true:/dang tat|off|paused|completed|da hoan thanh|inactive/.test(nd)?false:null;
+      const toggles=[...document.querySelectorAll('[role="switch"],input[type="checkbox"]')].filter(e=>{const r=e.getBoundingClientRect(),y=r.top+r.height/2;return y>=top&&y<bottom&&r.right<=cols.name.left+8&&r.left>=cols.name.left-150;});
+      // A switch can identify the enabled state when the delivery label is absent.
+      if(active===null&&toggles.length===1&&toggles[0].hasAttribute('aria-checked'))active=toggles[0].getAttribute('aria-checked')==='true';
+      const resultRaw=textFor('results'),costRaw=textFor('cost'),budgetRaw=textFor('budget');
+      const message=/cuoc tro chuyen|bat dau cuoc tr|tin nhan|messag|conversation/.test(norm(resultRaw+' '+costRaw));
+      const metric=(k,decimal=false)=>{const s=textFor(k);return numberStart.test(first(s))?parse(s,decimal):null;};
+      const n=metric('results')??(/^[-—–]+$/.test(first(resultRaw))?0:null);
+      const id=(String(link?.getAttribute('href')||'').match(/(?:campaign_id|adset_id|ad_id|selected_campaign_ids|selected_adset_ids|selected_ad_ids)=(\d+)/)||[])[1]||t.el.closest('[data-row-key]')?.getAttribute('data-row-key')||'';
+      const key=id?'id:'+id:'row:'+Math.round(t.y)+':'+name;
+      if(used.has(key))continue;used.add(key);
+      function markCell(a,k){
+        const c=cols[k];if(!c)return a.el;
+        let best=a.el;
+        for(let e=a.el;e&&e!==document.body;e=e.parentElement){
+          const r=e.getBoundingClientRect(),y=(r.top+r.bottom)/2;
+          if(r.height>Math.max(65,step+10)||r.width>c.right-c.left+22||r.left<c.left-15||r.right>c.right+15||y<top-3||y>bottom+3)break;
+          best=e;
+        }
+        return best;
+      }
+      const nc=markCell(t,'name'), cells=[nc];
+      for(const k of Object.keys(cols)){if(k==='name')continue;const a=by(k)[0];if(a)cells.push(markCell(a,k));}
+      // If the grid has a real row container, highlight the full row as well.
+      const row=t.el.closest('[role="row"],tr,[data-row-key]');
+      if(row){const rr=row.getBoundingClientRect();if(rr.height>8&&rr.height<Math.max(80,step+15))cells.push(row);}
+      out.push({key,id,name,active,delivery,spend:spend??0,n,message,budget:metric('budget'),daily:/hang ngay|daily/.test(norm(budgetRaw)),cost:metric('cost'),frequency:metric('frequency',true),ctr:metric('ctr',true),cpc:metric('cpc'),cpm:metric('cpm'),reach:metric('reach'),impressions:metric('impressions'),clicks:metric('clicks'),nc,cells});
+    }
+    return {out,cols};
+  }
   function scan(force=false){
     if(destroyed)return;
     if(lastRoute!==route()){clearMarks();pinned=null;expanded='';lastRoute=route();rows=[];}
     const h=headers();
-    if(!h.name||!h.spend){rows=[];warning='Chưa nhận diện cột Tên và Số tiền đã chi tiêu. Mở bảng chiến dịch, bật đủ cột rồi Quét.';if(force)status='Không đọc được bảng';render();return;}
+    const semanticReady=!!(h.name&&h.spend);
     const all=[...document.querySelectorAll('[role="gridcell"],[role="cell"],td')].filter(e=>e.getBoundingClientRect().width>0&&visible(e)&&!e.parentElement.closest('[role="gridcell"],[role="cell"],td'));
     const groups=new Map();
-    for(const c of all){const r=c.getBoundingClientRect();if(r.top<h.name.r.bottom-4)continue;const y=(r.top+r.bottom)/2;let key=[...groups.keys()].find(v=>Math.abs(v-y)<5);if(key===undefined)key=y;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(c);}
+    for(const c of (semanticReady?all:[])){const r=c.getBoundingClientRect();if(r.top<h.name.r.bottom-4)continue;const y=(r.top+r.bottom)/2;let key=[...groups.keys()].find(v=>Math.abs(v-y)<5);if(key===undefined)key=y;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(c);}
     const out=[], seen=new Set();
     for(const [y,cells] of groups){
       const nc=cellFor(cells,h.name),sc=cellFor(cells,h.spend);
@@ -97,7 +237,7 @@
       if(spend===null&&!/^[-—–]+$/.test(first(rawSpend)))continue;
       const delivery=get('delivery'), nd=norm(delivery), resultsRaw=get('results');
       const active=/dang hoat dong|active|learning|dang tim hieu/.test(nd)&&!/khong hoat dong|inactive|not active/.test(nd)?true:/dang tat|off|paused|completed|da hoan thanh|inactive/.test(nd)?false:null;
-      const message=/cuoc tro chuyen|tin nhan|messag|conversation/.test(norm(resultsRaw));
+      const message=/cuoc tro chuyen|bat dau cuoc tr|tin nhan|messag|conversation/.test(norm(resultsRaw+' '+get('cost')));
       const resultNum=parse(resultsRaw), n=resultNum??(/^[-—–]+$/.test(first(resultsRaw))?0:null);
       const budgetRaw=get('budget'), budget=parse(budgetRaw), daily=/hang ngay|daily/.test(norm(budgetRaw));
       const href=anchor?.getAttribute('href')||'', id=(href.match(/(?:campaign_id|adset_id|ad_id|selected_campaign_ids|selected_adset_ids|selected_ad_ids)=(\d+)/)||[])[1]||nc.closest('[data-row-key]')?.getAttribute('data-row-key')||'';
@@ -106,12 +246,14 @@
       const r={key,id,name,active,delivery,spend:spend??0,n,message,budget,daily,cost:parse(get('cost')),frequency:parse(get('frequency'),true),ctr:parse(get('ctr'),true),cpc:parse(get('cpc')),cpm:parse(get('cpm')),reach:parse(get('reach')),impressions:parse(get('impressions')),clicks:parse(get('clicks')),nc,cells};
       out.push(r);
     }
-    rows=out;
+    let mode='Grid', columns=h;
+    if(out.length===0){const g=geometryRows(h);rows=g.out;columns=g.cols;mode='DIV';}else rows=out;
+    if(pinned){const r=rows.find(a=>a.key===pinned);if(r)locate(r);else{pinned=null;clearMarks();}}
     const footer=[...document.querySelectorAll('[role="status"],span')].map(e=>first(txt(e))).find(s=>/^(ket qua tu|results from)\s+\d+/i.test(norm(s)));
     const count=footer?parse(footer.match(/\d[\d.,]*/)?.[0]):null;
-    warning='Đọc '+rows.length+(count?' / '+count:'')+' dòng đang hiển thị. Cuộn bảng Meta rồi Quét để xem phần khác.';
-    if(!h.results||!h.delivery||!h.budget)warning+=' Thiếu cột Kết quả / Phân phối / Ngân sách.';
-    if(!rows.length)warning='Đã thấy tiêu đề nhưng chưa đọc được dòng dữ liệu. Cuộn bảng về vị trí có Tên và Chi tiêu, rồi Quét.';
+    warning='Đọc '+rows.length+(count?' / '+count:'')+' dòng · '+mode+' · Chỉ tính dữ liệu đang hiển thị.';
+    if(!columns.results||!columns.delivery||!columns.budget)warning+=' Thiếu cột Kết quả / Phân phối / Ngân sách.';
+    if(!rows.length)warning='Chưa đọc được dòng Meta ('+mode+'). Cột: '+Object.keys(columns).join(', ')+'. Đóng Tạo chế độ xem nếu đang mở rồi Quét.';
     if(force)status='Quét '+new Date().toLocaleTimeString('vi-VN');
     const sig=JSON.stringify([rows.map(({nc,cells,...r})=>r),warning,route()]);
     if(force||sig!==lastSig){lastSig=sig;render();}
@@ -137,11 +279,11 @@
     const base=rows.filter(r=>!cfg.active||r.active===true), msg=base.filter(r=>r.message&&r.n!==null), n=msg.reduce((s,r)=>s+r.n,0), spent=base.reduce((s,r)=>s+r.spend,0), msgSpent=msg.reduce((s,r)=>s+r.spend,0), budgets=base.filter(r=>r.active&&r.daily&&r.budget!==null), budget=budgets.reduce((s,r)=>s+r.budget,0);
     const active=rows.filter(r=>r.active===true).length;
     const p=period(), periodText=p.split(',')[0].replace('_',' → ');
-    let html='<div class="p '+(cfg.dark?'':'light')+'"><div class="head"><b>FB ADS PRO</b><span class="mut">v'+VERSION+'</span>'+(cfg.collapsed?'<b class="gold">'+fmt(spent)+'đ</b>':'')+'<span class="fill"></span><button data-act="theme" title="Sáng / tối">'+(cfg.dark?'☀':'☾')+'</button><button data-act="settings" title="Cài đặt">⚙</button><button data-act="collapse" title="Thu gọn">'+(cfg.collapsed?'+':'−')+'</button></div>';
+    let html='<div class="p '+(cfg.dark?'':'light')+'"><div class="head"><b>FB ADS PRO</b><span class="mut">v'+VERSION+'</span>'+(cfg.collapsed?'<b class="gold">'+(rows.length?fmt(spent)+'đ':'—')+'</b>':'')+'<span class="fill"></span><button data-act="theme" title="Sáng / tối">'+(cfg.dark?'☀':'☾')+'</button><button data-act="settings" title="Cài đặt">⚙</button><button data-act="collapse" title="Thu gọn">'+(cfg.collapsed?'+':'−')+'</button></div>';
     if(!cfg.collapsed){
       html+='<div class="body"><div class="tabs"><button data-act="main" class="'+(tab==='main'?'sel':'')+'">Tổng quan & Đánh giá</button><button data-act="detail" class="'+(tab==='detail'?'sel':'')+'">Chi tiết</button></div><div class="row"><select id="range" title="Đổi khoảng ngày trên Meta"><option value="">Khoảng Meta</option><option value="today">Hôm nay</option><option value="yesterday">Hôm qua</option><option value="3">3 ngày</option><option value="7">7 ngày</option><option value="30">30 ngày</option></select><span class="mut fill" title="'+esc(p)+'">'+esc(periodText)+'</span><span class="green">'+active+' chạy</span><button data-act="active" class="'+(cfg.active?'sel':'')+'">'+(cfg.active?'Đang chạy':'Tất cả')+'</button></div>';
       if(tab==='main'){
-        html+='<div class="kpi"><div><label>TỔNG ĐÃ TIÊU</label><div class="big gold">'+fmt(spent)+'đ</div><span class="mut">Mess </span><span class="mid">'+(msg.length?fmt(n):'—')+'</span></div><div><label>NGÂN SÁCH/NGÀY</label><div class="big green">'+(budgets.length?fmt(budget)+'đ':'—')+'</div><span class="mut">đ/Mess </span><span class="mid">'+(n?fmt(msgSpent/n):'—')+'</span></div></div><div class="row"><span class="mut">Mục tiêu/Mess</span><input id="target" type="number" min="1" style="width:100px" value="'+esc(cfg.target)+'"><span class="fill"></span><button data-act="filter:all">Tất cả</button></div><div class="bar">';
+        html+='<div class="kpi"><div><label>TỔNG ĐÃ TIÊU</label><div class="big gold">'+(rows.length?fmt(spent)+'đ':'—')+'</div><span class="mut">Mess </span><span class="mid">'+(msg.length?fmt(n):'—')+'</span></div><div><label>NGÂN SÁCH/NGÀY</label><div class="big green">'+(budgets.length?fmt(budget)+'đ':'—')+'</div><span class="mut">đ/Mess </span><span class="mid">'+(n?fmt(msgSpent/n):'—')+'</span></div></div><div class="row"><span class="mut">Mục tiêu/Mess</span><input id="target" type="number" min="1" style="width:100px" value="'+esc(cfg.target)+'"><span class="fill"></span><button data-act="filter:all">Tất cả</button></div><div class="bar">';
         for(const [k,label,c] of [['good','Đạt','green'],['watch','Theo dõi','gold'],['bad','Xem xét tắt','red'],['unknown','Thiếu DL','mut']])html+='<button data-act="filter:'+k+'" class="'+c+' '+(filter===k?'sel':'')+'"><strong>'+base.filter(r=>rank(r)===k).length+'</strong> '+label+'</button>';
         html+='</div><div class="th"><span>CHIẾN DỊCH</span><span class="num">Đã tiêu</span><span class="num">Mess</span><span class="num">đ/Mess ↑</span><span></span></div><div class="list">';
         const shown=base.filter(r=>filter==='all'||rank(r)===filter).sort((a,b)=>(price(a)??Infinity)-(price(b)??Infinity)||a.name.localeCompare(b.name));
