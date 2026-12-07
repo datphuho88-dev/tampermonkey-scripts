@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FB ADS PRO - Thong ke & danh gia
 // @namespace    https://github.com/datphuho88-dev/tampermonkey-scripts
-// @version      1.0.2
+// @version      1.0.3
 // @description  Compact Ads Manager dashboard, campaign highlight, Google Sheets export
 // @match        https://adsmanager.facebook.com/adsmanager/manage/*
 // @run-at       document-idle
@@ -17,11 +17,12 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const VERSION='1.0.2', RAW='https://raw.githubusercontent.com/datphuho88-dev/tampermonkey-scripts/main/FB-ADS-PRO.user.js';
+  const VERSION='1.0.3', RAW='https://raw.githubusercontent.com/datphuho88-dev/tampermonkey-scripts/main/FB-ADS-PRO.user.js';
   const KEY='__FB_ADS_PRO__', scope=globalThis;
   if(scope[KEY]) scope[KEY].destroy();
   const read=(k,d)=>GM_getValue('fbadspro.'+k,d), save=(k,v)=>GM_setValue('fbadspro.'+k,v);
   let cfg=read('cfg',{dark:true,collapsed:false,target:70000,targets:{},active:true,auto:true,endpoint:'',secret:'',x:null,y:null});
+  cfg={paint:true,paintMode:'row',...cfg};
   let rows=[], warning='', status='Chua quet', tab='main', filter='all', expanded='', timer=0, observer, destroyed=false, busy=false, pinned=null, marks=[], lastRoute='', drag=null, settings=false, settingsDraft=null, lastSig='';
   const abort=new AbortController(), signal=abort.signal;
   const on=(el,event,fn,opts={})=>el.addEventListener(event,fn,{...opts,signal});
@@ -30,8 +31,25 @@
   const root=host.attachShadow({mode:'open'});
   root.innerHTML='<style>:host{all:initial;font:14px Arial,sans-serif;color-scheme:dark}.p{--bg:#000;--fg:#fff;--mut:#aaa;--line:#303030;--sub:#141414;--gold:#ffcf33;--green:#4ade80;--red:#ff6262;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:9px;box-shadow:0 5px 24px #0006;overflow:hidden;box-sizing:border-box;font:14px Arial,sans-serif;max-height:85vh;display:flex;flex-direction:column}.p.light{--bg:#fff;--fg:#111;--mut:#666;--line:#ddd;--sub:#f4f4f4;--gold:#a16207;--green:#15803d;--red:#dc2626;color-scheme:light}.p *{box-sizing:border-box}.head,.row,.foot{display:flex;align-items:center;gap:5px}.head{padding:5px 7px;cursor:move;touch-action:none;border-bottom:1px solid var(--line)}.head b{font-size:16px;white-space:nowrap}.fill{flex:1;min-width:0}.mut{color:var(--mut);font-size:11px}.gold{color:var(--gold)}.green{color:var(--green)}.red{color:var(--red)}button,input,select{font:inherit;color:var(--fg);background:var(--sub);border:1px solid var(--line);border-radius:4px;min-width:0}button{cursor:pointer;padding:4px 7px;white-space:nowrap}button:hover{border-color:var(--gold)}button:disabled{opacity:.5;cursor:wait}input,select{padding:3px 5px}button.sel{border-color:var(--green);color:var(--green)}.body{padding:5px 7px;display:flex;flex-direction:column;gap:4px;min-height:0}.tabs{display:flex;gap:3px}.tabs button{flex:1;font-size:13px}.kpi{display:grid;grid-template-columns:1fr 1fr;gap:3px 10px}.kpi label{display:block;color:var(--mut);font-size:11px;font-weight:bold}.big{font-size:26px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;line-height:1.15}.mid{font-size:18px;font-weight:700}.bar{display:flex;gap:3px}.bar button{flex:1;padding:3px;font-size:12px}.bar strong{font-size:17px}.list{overflow:auto;max-height:38vh;min-height:0;overscroll-behavior:contain}.ad,.th{display:grid;grid-template-columns:minmax(0,1fr) 76px 32px 84px 12px;align-items:center;gap:4px;padding:2px 1px;min-height:28px;font-variant-numeric:tabular-nums}.ad{cursor:pointer;border-left:3px solid var(--tone);padding-left:4px;outline:none}.ad:hover,.ad:focus,.ad.pinned{background:var(--sub);box-shadow:inset 0 0 0 1px var(--tone)}.ad .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:600}.ad .cost{font-size:16px;font-weight:800;color:var(--tone)}.num{text-align:right;white-space:nowrap}.th{color:var(--mut);font-size:11px;min-height:20px;padding-left:7px}.detail{background:var(--sub);padding:6px;line-height:1.55;font-size:12px;overflow-wrap:anywhere}.detailgrid{display:grid;grid-template-columns:1fr 1fr;gap:2px 6px}.foot{padding:5px 7px;border-top:1px solid var(--line)}.sheet{background:#166534;color:white;font-weight:700}.status{padding:0 7px 5px;color:var(--mut);font-size:11px;overflow-wrap:anywhere}.settings{border:1px solid var(--line);padding:6px;display:grid;gap:5px;max-height:35vh;overflow:auto}.settings label{font-size:12px;display:grid;gap:2px}.settings input{width:100%}.warn{color:var(--gold);font-size:11px}.dt{grid-template-columns:minmax(0,1fr) 44px 48px 62px 64px}.dt .name{font-size:12px}.hidden{display:none!important}</style><div id="panel"></div>';
   const panel=root.getElementById('panel');
+  const rankLayer=document.createElement('div');
+  rankLayer.className='rank-layer';
+  rankLayer.setAttribute('aria-hidden','true');
+  root.append(rankLayer);
+  const rankStyle=document.createElement('style');
+  rankStyle.textContent='#panel{position:relative;z-index:2}.rank-layer{position:fixed;inset:0;pointer-events:none;z-index:1;overflow:hidden}.meta-rank,.rank-chip{font:bold 12px Arial,sans-serif;display:inline-flex;align-items:center;justify-content:center;color:#fff;border-radius:4px;min-width:20px;height:20px;line-height:20px;padding:0 3px;box-sizing:border-box;font-variant-numeric:tabular-nums}.meta-rank{position:absolute;box-shadow:0 0 0 1px #ffffffb0}.rank-chip{flex:none;margin-right:4px;font-size:12px;height:19px;min-width:21px}.name{display:flex;align-items:center;min-width:0}.name-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.ad.meta-hover{background:var(--sub);box-shadow:inset 0 0 0 2px #3b82f6}.head button[data-act="paint"]{font-size:13px;padding:4px}.head button[data-act="paint"].sel{color:var(--green)}';
+  root.append(rankStyle);
+  let painted=new Set(), rowByElement=new WeakMap(), rankNumbers=new Map(), badgeFrame=0, metaHover=null;
   const markStyle=document.createElement('style');
-  markStyle.textContent='.fbads-pro-mark{outline:2px solid #ffb300!important;outline-offset:-2px!important;background-color:rgba(255,193,7,.24)!important;box-shadow:inset 0 0 0 999px rgba(255,193,7,.13)!important;}';
+  markStyle.textContent=[
+    '[data-fbads-pro-tone="good"]{--fbads-tint:rgba(34,197,94,.14);--fbads-ink:#16a34a}',
+    '[data-fbads-pro-tone="watch"]{--fbads-tint:rgba(234,179,8,.18);--fbads-ink:#ca8a04}',
+    '[data-fbads-pro-tone="bad"]{--fbads-tint:rgba(239,68,68,.14);--fbads-ink:#dc2626}',
+    '[data-fbads-pro-tone="unknown"]{--fbads-tint:rgba(128,128,128,.10);--fbads-ink:#808080}',
+    '[data-fbads-pro-tone][data-fbads-pro-fill]{background-color:var(--fbads-tint)!important;box-shadow:inset 0 0 0 999px var(--fbads-tint)!important}',
+    '[data-fbads-pro-tone][data-fbads-pro-name]{box-shadow:inset 3px 0 0 var(--fbads-ink)!important}',
+    '[data-fbads-pro-tone][data-fbads-pro-fill][data-fbads-pro-name]{box-shadow:inset 3px 0 0 var(--fbads-ink),inset 0 0 0 999px var(--fbads-tint)!important}',
+    '.fbads-pro-mark{outline:2px solid #2563eb!important;outline-offset:-2px!important;background-color:rgba(59,130,246,.20)!important;box-shadow:inset 0 0 0 999px rgba(59,130,246,.13)!important}'
+  ].join('\n');
   document.head.append(markStyle);
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const norm=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/gi,'d').toLowerCase().replace(/\s+/g,' ').trim();
@@ -269,7 +287,7 @@
   }
   function scan(force=false){
     if(destroyed)return;
-    if(lastRoute!==route()){clearMarks();pinned=null;expanded='';lastRoute=route();rows=[];}
+    if(lastRoute!==route()){clearMarks();clearPaint();metaHover=null;pinned=null;expanded='';lastRoute=route();rows=[];}
     const h=headers();
     const semanticReady=!!(h.name&&h.spend);
     const all=[...document.querySelectorAll('[role="gridcell"],[role="cell"],td')].filter(e=>e.getBoundingClientRect().width>0&&visible(e)&&!e.parentElement.closest('[role="gridcell"],[role="cell"],td'));
@@ -298,7 +316,10 @@
     }
     let mode='Grid', columns=h;
     if(out.length===0){const g=geometryRows(h);rows=g.out;columns=g.cols;mode='DIV';}else rows=out;
-    if(pinned){const r=rows.find(a=>a.key===pinned);if(r)locate(r);else{pinned=null;clearMarks();}}
+    clearMarks();
+    if(pinned){const r=rows.find(a=>a.key===pinned);if(r)locate(r);else pinned=null;}
+    if(metaHover&&!rows.some(r=>r.key===metaHover))metaHover=null;
+    applyPaint();
     const footer=[...document.querySelectorAll('[role="status"],span')].map(e=>first(txt(e))).find(s=>/^(ket qua tu|results from)\s+\d+/i.test(norm(s)));
     const count=footer?parse(footer.match(/\d[\d.,]*/)?.[0]):null;
     warning='Đọc '+rows.length+(count?' / '+count:'')+' dòng · '+mode+' · Chỉ tính dữ liệu đang hiển thị.';
@@ -318,6 +339,90 @@
   function rank(r){if(r.active!==true)return 'unknown';const p=price(r);if(p!==null)return p<=target(r)?'good':p<=target(r)*1.5?'watch':'bad';if(r.message&&r.n===0&&r.spend>=target(r)*2)return 'bad';return 'unknown';}
   function tone(r){return {good:'var(--green)',watch:'var(--gold)',bad:'var(--red)',unknown:'var(--mut)'}[rank(r)];}
   function decision(r){return {good:'Đạt mục tiêu chi phí; kiểm tra chất lượng trước khi tăng',watch:'Theo dõi thêm',bad:'Kiểm tra xu hướng trước khi cân nhắc tắt',unknown:'Chưa đủ dữ liệu hoặc không phải Mess'}[rank(r)];}
+  // Single ranking source for both tables, independent of the quality filter.
+  function ranked(list){
+    return [...list].sort((a,b)=>(Number(b.active===true)-Number(a.active===true))||
+      ((price(a)??Infinity)-(price(b)??Infinity))||a.name.localeCompare(b.name)||a.key.localeCompare(b.key));
+  }
+  const ink=r=>({good:'#15803d',watch:'#a16207',bad:'#dc2626',unknown:'#707070'}[rank(r)]);
+  function clearPaint(){
+    for(const e of painted){e.removeAttribute('data-fbads-pro-tone');e.removeAttribute('data-fbads-pro-fill');e.removeAttribute('data-fbads-pro-name');}
+    painted.clear();rowByElement=new WeakMap();rankLayer.replaceChildren();
+    if(badgeFrame){cancelAnimationFrame(badgeFrame);badgeFrame=0;}
+  }
+  function rowElements(r){
+    return [...new Set([r.nc,...r.cells])].filter(e=>e?.isConnected&&e!==document.body&&e!==document.documentElement);
+  }
+  function applyPaint(){
+    clearPaint();
+    rankNumbers=new Map(ranked(rows.filter(r=>!cfg.active||r.active===true)).map((r,i)=>[r.key,i+1]));
+    const owners=new Map();
+    for(const r of rows)for(const e of rowElements(r)){
+      if(!owners.has(e))owners.set(e,r);
+      else if(owners.get(e)!==r)owners.set(e,null);
+    }
+    for(const [e,r] of owners){
+      if(!r)continue;
+      rowByElement.set(e,r);
+      if(!cfg.paint)continue;
+      const box=e.getBoundingClientRect();
+      if(box.height>100||box.height<=0||box.width<=0)continue;
+      e.setAttribute('data-fbads-pro-tone',rank(r));
+      if(cfg.paintMode==='row')e.setAttribute('data-fbads-pro-fill','');
+      if(e===r.nc)e.setAttribute('data-fbads-pro-name','');
+      painted.add(e);
+    }
+    queueBadges();
+  }
+  function queueBadges(){
+    if(destroyed||badgeFrame)return;
+    badgeFrame=requestAnimationFrame(()=>{badgeFrame=0;drawBadges();});
+  }
+  function drawBadges(){
+    rankLayer.replaceChildren();
+    if(!cfg.paint)return;
+    const frag=document.createDocumentFragment();
+    for(const r of rows){
+      const n=rankNumbers.get(r.key);
+      if(!n||!r.nc?.isConnected||rowByElement.get(r.nc)!==r)continue;
+      const box=r.nc.getBoundingClientRect();
+      if(box.width<12||box.height<8||box.height>100||box.bottom<0||box.top>innerHeight||box.right<0||box.left>innerWidth)continue;
+      // Don't draw over clipped, virtualized rows or above sticky table headers.
+      const x=Math.max(0,Math.min(innerWidth-2,box.left+Math.min(8,box.width/2)));
+      const y=box.top+box.height/2;
+      const hit=document.elementFromPoint(x,Math.max(0,Math.min(innerHeight-1,y)));
+      if(!hit||(!r.nc.contains(hit)&&!hit.contains(r.nc)))continue;
+      const b=document.createElement('span');
+      b.className='meta-rank';b.textContent=String(n);b.style.background=ink(r);
+      // Use the right edge of the name cell so the switch and campaign link start remain untouched.
+      const w=n>=100?28:22;
+      b.style.left=Math.max(0,Math.min(innerWidth-w,box.right-w-3))+'px';
+      b.style.top=Math.max(0,Math.min(innerHeight-20,y-10))+'px';
+      frag.append(b);
+    }
+    rankLayer.append(frag);
+  }
+  function rankChip(r){
+    const n=rankNumbers.get(r.key);
+    return n?'<span class="rank-chip" style="background:'+ink(r)+'">'+n+'</span>':'';
+  }
+  function updateMetaHover(r,scroll=false){
+    const key=r?.key||null;
+    if(metaHover===key)return;
+    metaHover=key;
+    for(const e of root.querySelectorAll('.ad[data-row]')){
+      const selected=rows[Number(e.dataset.row)]?.key===key&&key!==null;
+      e.classList.toggle('meta-hover',selected);
+      if(selected&&scroll)e.scrollIntoView({block:'nearest',inline:'nearest'});
+    }
+    if(r)locate(r);else if(pinned)locate(rows.find(a=>a.key===pinned));else clearMarks();
+  }
+  function eventRow(e){
+    for(let el=e;el&&el!==document.body;el=el.parentElement){
+      const r=rowByElement.get(el);if(r)return r;
+    }
+    return null;
+  }
   function clearMarks(){for(const e of marks)e.classList.remove('fbads-pro-mark');marks=[];}
   function locate(r,scroll=false){clearMarks();if(!r)return;let current=rows.find(a=>a.key===r.key)|| (r.id?rows.find(a=>a.id===r.id):null);
     if(!current||!current.nc.isConnected){status='Dòng không còn hiển thị; cuộn Meta và Quét lại';updateStatus();return;}
@@ -329,26 +434,27 @@
   function place(){if(Number.isFinite(cfg.x)&&Number.isFinite(cfg.y)){host.style.right='auto';host.style.bottom='auto';host.style.left=Math.max(0,Math.min(innerWidth-host.offsetWidth,cfg.x))+'px';host.style.top=Math.max(0,Math.min(innerHeight-host.offsetHeight,cfg.y))+'px';}}
   function render(){
     if(destroyed)return;
+    applyPaint();
     const oldList=root.querySelector('.list'),sy=oldList?.scrollTop||0;
     const base=rows.filter(r=>!cfg.active||r.active===true), msg=base.filter(r=>r.message&&r.n!==null), n=msg.reduce((s,r)=>s+r.n,0), spent=base.reduce((s,r)=>s+r.spend,0), msgSpent=msg.reduce((s,r)=>s+r.spend,0), budgets=base.filter(r=>r.active&&r.daily&&r.budget!==null), budget=budgets.reduce((s,r)=>s+r.budget,0);
     const active=rows.filter(r=>r.active===true).length;
     const p=period(), periodText=p.split(',')[0].replace('_',' → ');
-    let html='<div class="p '+(cfg.dark?'':'light')+'"><div class="head"><b>FB ADS PRO</b><span class="mut">v'+VERSION+'</span>'+(cfg.collapsed?'<b class="gold">'+(rows.length?fmt(spent)+'đ':'—')+'</b>':'')+'<span class="fill"></span><button data-act="theme" title="Sáng / tối">'+(cfg.dark?'☀':'☾')+'</button><button data-act="settings" title="Cài đặt">⚙</button><button data-act="collapse" title="Thu gọn">'+(cfg.collapsed?'+':'−')+'</button></div>';
+    let html='<div class="p '+(cfg.dark?'':'light')+'"><div class="head"><b>FB ADS PRO</b><span class="mut">v'+VERSION+'</span>'+(cfg.collapsed?'<b class="gold">'+(rows.length?fmt(spent)+'đ':'—')+'</b>':'')+'<span class="fill"></span><button data-act="paint" class="'+(cfg.paint?'sel':'')+'" title="Bật / tắt tô màu và số hạng Meta">▨</button><button data-act="theme" title="Sáng / tối">'+(cfg.dark?'☀':'☾')+'</button><button data-act="settings" title="Cài đặt">⚙</button><button data-act="collapse" title="Thu gọn">'+(cfg.collapsed?'+':'−')+'</button></div>';
     if(!cfg.collapsed){
       html+='<div class="body"><div class="tabs"><button data-act="main" class="'+(tab==='main'?'sel':'')+'">Tổng quan & Đánh giá</button><button data-act="detail" class="'+(tab==='detail'?'sel':'')+'">Chi tiết</button></div><div class="row"><select id="range" title="Đổi khoảng ngày trên Meta"><option value="">Khoảng Meta</option><option value="today">Hôm nay</option><option value="yesterday">Hôm qua</option><option value="3">3 ngày</option><option value="7">7 ngày</option><option value="30">30 ngày</option></select><span class="mut fill" title="'+esc(p)+'">'+esc(periodText)+'</span><span class="green">'+active+' chạy</span><button data-act="active" class="'+(cfg.active?'sel':'')+'">'+(cfg.active?'Đang chạy':'Tất cả')+'</button></div>';
       if(tab==='main'){
         html+='<div class="kpi"><div><label>TỔNG ĐÃ TIÊU</label><div class="big gold">'+(rows.length?fmt(spent)+'đ':'—')+'</div><span class="mut">Mess </span><span class="mid">'+(msg.length?fmt(n)+(base.some(r=>r.active===true&&(!r.message||r.n===null))?'*':''):'—')+'</span></div><div><label>NGÂN SÁCH/NGÀY</label><div class="big green">'+(budgets.length?fmt(budget)+'đ':'—')+'</div><span class="mut">đ/Mess </span><span class="mid">'+(n?fmt(msgSpent/n):'—')+'</span></div></div><div class="row"><span class="mut">Mục tiêu/Mess</span><input id="target" type="number" min="1" style="width:100px" value="'+esc(cfg.target)+'"><span class="fill"></span><button data-act="filter:all">Tất cả</button></div><div class="bar">';
         for(const [k,label,c] of [['good','Đạt','green'],['watch','Theo dõi','gold'],['bad','Xem xét tắt','red'],['unknown','Thiếu DL','mut']])html+='<button data-act="filter:'+k+'" class="'+c+' '+(filter===k?'sel':'')+'"><strong>'+base.filter(r=>rank(r)===k).length+'</strong> '+label+'</button>';
         html+='</div><div class="th"><span>CHIẾN DỊCH</span><span class="num">Đã tiêu</span><span class="num">Mess</span><span class="num">đ/Mess ↑</span><span></span></div><div class="list">';
-        const shown=base.filter(r=>filter==='all'||rank(r)===filter).sort((a,b)=>(price(a)??Infinity)-(price(b)??Infinity)||a.name.localeCompare(b.name));
-        for(const r of shown){const i=rows.indexOf(r);html+='<div tabindex="0" role="button" class="ad '+(pinned===r.key?'pinned':'')+'" data-row="'+i+'" style="--tone:'+tone(r)+'"><span class="name" title="'+esc(r.name)+'">'+esc(r.name)+'</span><span class="num gold">'+fmt(r.spend)+'</span><span class="num">'+(r.message?fmt(r.n):'—')+'</span><span class="num cost">'+fmt(price(r))+'</span><span>'+(expanded===r.key?'⌃':'⌄')+'</span></div>';
+        const shown=ranked(base).filter(r=>filter==='all'||rank(r)===filter);
+        for(const r of shown){const i=rows.indexOf(r);html+='<div tabindex="0" role="button" class="ad '+(pinned===r.key?'pinned':'')+' '+(metaHover===r.key?'meta-hover':'')+'" data-row="'+i+'" style="--tone:'+tone(r)+'"><span class="name" title="'+esc(r.name)+'">'+rankChip(r)+'<span class="name-text">'+esc(r.name)+'</span></span><span class="num gold">'+fmt(r.spend)+'</span><span class="num">'+(r.message?fmt(r.n):'—')+'</span><span class="num cost">'+fmt(price(r))+'</span><span>'+(expanded===r.key?'⌃':'⌄')+'</span></div>';
           if(expanded===r.key)html+='<div class="detail"><b>'+esc(r.name)+'</b><div class="detailgrid"><span>Ngân sách: '+fmt(r.budget)+(r.daily?'đ/ngày':'')+'</span><span>Tần suất: '+dec(r.frequency)+'</span><span>CTR link: '+dec(r.ctr)+(r.ctr===null?'':'%')+'</span><span>CPC link: '+fmt(r.cpc)+'</span><span>CPM: '+fmt(r.cpm)+'</span><span>Tiếp cận: '+fmt(r.reach)+'</span><span>Nguồn Mess: '+esc(r.resultSource==='column'?'Cột kết quả':r.resultSource||'—')+'</span><span>Giá/kết quả Meta: '+fmt(r.cost)+'</span></div><div>Hôm nay / 3 ngày / 7 ngày: đổi khoảng Meta để xem</div><b style="color:'+tone(r)+'">'+esc(decision(r))+'</b></div>';
         }html+='</div>';
       }else{
         html+='<div class="th dt"><span>CHIẾN DỊCH</span><span class="num">Freq</span><span class="num">CTR%</span><span class="num">CPC</span><span class="num">CPM</span></div><div class="list">';
-        for(const r of base){const i=rows.indexOf(r);html+='<div tabindex="0" role="button" data-row="'+i+'" class="ad dt" style="--tone:'+tone(r)+'"><span class="name" title="'+esc(r.name)+'">'+esc(r.name)+'</span><span class="num">'+dec(r.frequency)+'</span><span class="num">'+dec(r.ctr)+'</span><span class="num">'+fmt(r.cpc)+'</span><span class="num">'+fmt(r.cpm)+'</span></div>';}html+='</div>';
+        for(const r of ranked(base)){const i=rows.indexOf(r);html+='<div tabindex="0" role="button" data-row="'+i+'" class="ad dt '+(metaHover===r.key?'meta-hover':'')+'" style="--tone:'+tone(r)+'"><span class="name" title="'+esc(r.name)+'">'+rankChip(r)+'<span class="name-text">'+esc(r.name)+'</span></span><span class="num">'+dec(r.frequency)+'</span><span class="num">'+dec(r.ctr)+'</span><span class="num">'+fmt(r.cpc)+'</span><span class="num">'+fmt(r.cpm)+'</span></div>';}html+='</div>';
       }
-      html+='<div class="warn">'+esc(warning)+'</div>';
+      html+='<div class="row"><button data-act="paintmode" title="Đổi kiểu tô màu Meta" class="'+(cfg.paint?'sel':'')+'">'+(cfg.paintMode==='row'?'Tô cả hàng':'Số & viền')+'</button><span class="mut fill">'+(cfg.paint?'Màu Meta đang bật':'Màu Meta đã tắt')+' · # theo đ/Mess</span></div><div class="warn">'+esc(warning)+'</div>';
       if(settings){const d=settingsDraft||cfg;html+='<div class="settings"><b>Cài đặt</b><label>Google Apps Script Web App URL<input id="endpoint" value="'+esc(d.endpoint||'')+'" placeholder="https://script.google.com/macros/s/.../exec"></label><label>Khóa đồng bộ riêng (chỉ lưu trong Tampermonkey)<input id="secret" type="password" value="'+esc(d.secret||'')+'"></label><div class="row"><button data-act="setup">Sao chép mã Apps Script</button><button data-act="copy">Sao chép TSV</button></div><span class="mut">Sheet: Extensions → Apps Script, dán mã, đặt Script property FBADS_SECRET, triển khai Web App chạy dưới tài khoản chủ Sheet. URL phải là /exec.</span>';
         for(const b of ['VADA','S24','Nét Nhà','Khác'])html+='<label>Mục tiêu '+b+' (đ, để trống dùng chung)<input type="number" min="1" data-brand="'+esc(b)+'" value="'+esc(d.targets?.[b]||'')+'"></label>';
         html+='<label style="display:flex;align-items:center"><input id="auto" type="checkbox" style="width:auto" '+(d.auto?'checked':'')+'> Tự quét bảng khi thay đổi</label><button data-act="save">Lưu cài đặt</button></div>';
@@ -410,7 +516,9 @@
   on(root,'click',e=>{
     const ad=e.target.closest('[data-row]');if(ad){const r=rows[Number(ad.dataset.row)];if(!r)return;if(pinned===r.key){pinned=null;clearMarks();}else{pinned=r.key;locate(r,true);}expanded=expanded===r.key?'':r.key;render();return;}
     const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act;
-    if(a==='theme'){cfg.dark=!cfg.dark;persist();render();}
+    if(a==='paint'){cfg.paint=!cfg.paint;persist();render();}
+    else if(a==='paintmode'){cfg.paintMode=cfg.paintMode==='row'?'minimal':'row';cfg.paint=true;persist();render();}
+    else if(a==='theme'){cfg.dark=!cfg.dark;persist();render();}
     else if(a==='collapse'){cfg.collapsed=!cfg.collapsed;persist();if(cfg.collapsed){pinned=null;clearMarks();}render();}
     else if(a==='settings'){cfg.collapsed=false;settings=!settings;settingsDraft=settings?{...cfg,targets:{...cfg.targets}}:null;render();}
     else if(a==='main'||a==='detail'){tab=a;render();}
@@ -426,16 +534,26 @@
   on(root,'input',e=>{const t=e.target;if(t.id==='target'){const v=Number(t.value);if(v>0){cfg.target=v;persist();}}if(settingsDraft){if(t.id==='endpoint'||t.id==='secret')settingsDraft[t.id]=t.value.trim();if(t.id==='auto')settingsDraft.auto=t.checked;if(t.dataset.brand)settingsDraft.targets[t.dataset.brand]=Number(t.value)||0;}});
   on(root,'change',e=>{if(e.target.id==='target')render();if(e.target.id==='range')changeRange(e.target.value);});
   on(root,'pointerover',e=>{const ad=e.target.closest('[data-row]');if(ad&&!ad.contains(e.relatedTarget))locate(rows[Number(ad.dataset.row)]);});
+  on(document,'pointerover',e=>{
+    if(host.contains(e.target))return;
+    const r=eventRow(e.target);if(r)updateMetaHover(r,true);else if(metaHover)updateMetaHover(null);
+  });
+  on(document,'pointerout',e=>{
+    if(!metaHover)return;
+    const next=eventRow(e.relatedTarget);
+    if(next?.key!==metaHover)updateMetaHover(next,true);
+  });
+  on(document,'scroll',queueBadges,{capture:true,passive:true});
   on(root,'pointerout',e=>{const ad=e.target.closest('[data-row]');if(ad&&!ad.contains(e.relatedTarget)){if(pinned)locate(rows.find(r=>r.key===pinned));else clearMarks();}});
   on(root,'keydown',e=>{const ad=e.target.closest('[data-row]');if(ad&&(e.key==='Enter'||e.key===' ')){e.preventDefault();ad.click();}if(e.key==='Escape'){pinned=null;clearMarks();render();}});
   on(root,'pointerdown',e=>{if(!e.target.closest('.head')||e.target.closest('button')||e.button!==0)return;const r=host.getBoundingClientRect();drag={dx:e.clientX-r.left,dy:e.clientY-r.top};e.preventDefault();});
   on(window,'pointermove',e=>{if(!drag)return;cfg.x=Math.max(0,Math.min(innerWidth-host.offsetWidth,e.clientX-drag.dx));cfg.y=Math.max(0,Math.min(innerHeight-host.offsetHeight,e.clientY-drag.dy));place();});
   on(window,'pointerup',()=>{if(drag){drag=null;persist();}});
-  on(window,'resize',place);
+  on(window,'resize',()=>{place();queueBadges();});
   let scheduled=0;
   function schedule(){if(destroyed||!cfg.auto||settings||root.activeElement?.matches('input,select')||drag)return;clearTimeout(scheduled);scheduled=setTimeout(()=>scan(false),450);}
   observer=new MutationObserver(schedule);observer.observe(document.body,{childList:true,subtree:true,characterData:true});
   timer=setInterval(()=>{if(!settings&&!drag&&!root.activeElement?.matches('input,select')&&(cfg.auto||route()!==lastRoute))scan(false);},3500);
-  scope[KEY]={destroy(){destroyed=true;abort.abort();observer?.disconnect();clearInterval(timer);clearTimeout(scheduled);clearMarks();markStyle.remove();host.remove();if(scope[KEY]===this)delete scope[KEY];}};
+  scope[KEY]={destroy(){destroyed=true;abort.abort();observer?.disconnect();clearInterval(timer);clearTimeout(scheduled);clearMarks();clearPaint();markStyle.remove();host.remove();if(scope[KEY]===this)delete scope[KEY];}};
   render();scan(true);
 })();
