@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FB ADS PRO - Thong ke & danh gia
 // @namespace    https://github.com/datphuho88-dev/tampermonkey-scripts
-// @version      1.0.4
+// @version      1.0.5
 // @description  Compact Ads Manager dashboard, campaign highlight, Google Sheets export
 // @match        https://adsmanager.facebook.com/adsmanager/manage/*
 // @run-at       document-idle
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const VERSION='1.0.4', RAW='https://raw.githubusercontent.com/datphuho88-dev/tampermonkey-scripts/main/FB-ADS-PRO.user.js';
+  const VERSION='1.0.5', RAW='https://raw.githubusercontent.com/datphuho88-dev/tampermonkey-scripts/main/FB-ADS-PRO.user.js';
   const KEY='__FB_ADS_PRO__', scope=globalThis;
   if(scope[KEY]) scope[KEY].destroy();
   const read=(k,d)=>GM_getValue('fbadspro.'+k,d), save=(k,v)=>GM_setValue('fbadspro.'+k,v);
@@ -275,7 +275,7 @@
       const nameRight=next?Math.min(next.left,next.header.left):cols.name.right;
       const headerBottom=Math.max(cols.name.header.bottom,sh.r.bottom);
       const right=Math.max(nameRight,...Object.values(cols).map(v=>v.right));
-      rememberGeometry(record,{anchor:t.el,node:t.node,anchorText:t.s,baseline:t.y,step,nameLeft,nameRight,right,headerBottom,maxY});
+      rememberGeometry(record,{anchor:t.el,node:t.node,anchorText:t.s,baseline:t.y,step,nameLeft,nameRight,right,headerBottom,maxY,metricAnchor:by('spend')[0]?.el||sh.el,headerAnchor:sh.el});
       out.push(record);
     }
     return {out,cols};
@@ -325,7 +325,7 @@
       const r={key,id,name,active,delivery,spend:spend??0,n,message,resultSource,budget,daily,cost:parse(get('cost')),frequency:parse(get('frequency'),true),ctr:parse(get('ctr'),true),cpc:parse(get('cpc')),cpm:parse(get('cpm')),reach:parse(get('reach')),impressions:parse(get('impressions')),clicks:parse(get('clicks')),nc,cells};
       const nr=nc.getBoundingClientRect();
       const nameRight=h.delivery?Math.min(h.delivery.r.left,h.name.r.right):h.name.r.right;
-      rememberGeometry(r,{anchor:nc,baseline:nr.top+nr.height/2,step:nr.height||40,nameLeft:h.name.r.left,nameRight,right:Math.max(nameRight,...Object.values(h).map(v=>v.r.right),...cells.map(e=>e.getBoundingClientRect().right)),headerBottom:h.name.r.bottom,maxY:innerHeight,semantic:true});
+      rememberGeometry(r,{anchor:nc,baseline:nr.top+nr.height/2,step:nr.height||40,nameLeft:h.name.r.left,nameRight,right:Math.max(nameRight,...Object.values(h).map(v=>v.r.right),...cells.map(e=>e.getBoundingClientRect().right)),headerBottom:h.name.r.bottom,maxY:innerHeight,semantic:true,metricAnchor:sc,headerAnchor:h.spend.el});
       out.push(r);
     }
     let mode='Grid', columns=h;
@@ -367,6 +367,40 @@
   function rowElements(r){
     return [...new Set([r.nc,...r.cells])].filter(e=>e?.isConnected&&e!==document.body&&e!==document.documentElement);
   }
+  // Meta separates pinned names from horizontally scrolling metrics.
+  // Only a container shared by both panes may define the row's X clipping.
+  function sharedAncestor(a,b){
+    if(!a||!b)return null;
+    for(let e=a;e&&e!==document.body;e=e.parentElement)if(e.contains(b))return e;
+    return null;
+  }
+  function horizontalRowBounds(g){
+    const common=sharedAncestor(g.anchor,g.metricAnchor)||sharedAncestor(g.anchor,g.headerAnchor);
+    let left=Math.max(0,g.nameLeft),right=Math.min(innerWidth,g.right);
+    const minimumRight=Math.min(innerWidth,Math.max(g.nameRight+20,g.right-5));
+    if(common){
+      for(let e=common;e&&e!==document.body;e=e.parentElement){
+        const b=e.getBoundingClientRect(),s=getComputedStyle(e);
+        if(b.width<40||b.height<8||b.left>g.nameLeft+5||b.right<minimumRight-8)continue;
+        // A wide shared container is the full visible grid, not the frozen name pane.
+        if(b.width>=g.nameRight-g.nameLeft+70){
+          left=Math.max(0,Math.min(g.nameLeft,b.left));
+          right=Math.min(innerWidth,Math.max(right,b.right));
+          // Respect the actual clipping ancestors of the complete grid.
+          for(let p=e;p&&p!==document.body;p=p.parentElement){
+            const pr=p.getBoundingClientRect(),ps=getComputedStyle(p);
+            if(/hidden|clip|scroll|auto/.test(ps.overflowX)){
+              left=Math.max(left,pr.left);right=Math.min(right,pr.right);
+            }
+          }
+          break;
+        }
+      }
+    }
+    // Never shrink the horizontal overlay to the frozen name pane.
+    if(right<=g.nameRight+5&&g.right>g.nameRight+5){left=Math.max(0,g.nameLeft);right=Math.min(innerWidth,g.right);}
+    return {left,right,common};
+  }
   function rememberGeometry(r,g){
     const step=Math.max(20,Math.min(100,g.step||40));
     const samples=rowElements(r).map(e=>e.getBoundingClientRect()).filter(b=>b.height>=step*.78&&b.height<=step*1.17&&b.top<=g.baseline&&b.bottom>=g.baseline&&b.width>15);
@@ -396,16 +430,17 @@
     // Geometry is measured again on scrolling, rather than extending a guessed
     // name cell into its neighbours. Do not let a band cover a clipped grid.
     if(Math.abs(dx)>2||Math.abs(dy)>2)return null;
-    let left=Math.max(0,g.nameLeft),right=Math.min(innerWidth,g.right),top=Math.max(0,g.headerBottom,g.top),bottom=Math.min(innerHeight,g.maxY,g.top+g.step);
+    const horizontal=horizontalRowBounds(g);
+    let {left,right}=horizontal,top=Math.max(0,g.headerBottom,g.top),bottom=Math.min(innerHeight,g.maxY,g.top+g.step);
+    // Keep vertical clipping of the rows, but never use the pinned pane for X clipping.
     for(let e=g.anchor;e&&e!==document.body;e=e.parentElement){
       const b=e.getBoundingClientRect(),s=getComputedStyle(e);
-      if(b.width>g.nameRight-g.nameLeft+40&&/hidden|clip|scroll|auto/.test(s.overflowX)){left=Math.max(left,b.left);right=Math.min(right,b.right);}
       if(b.height>g.step*2&&/hidden|clip|scroll|auto/.test(s.overflowY)){top=Math.max(top,b.top);bottom=Math.min(bottom,b.bottom);}
     }
     if(right-left<20||bottom-top<8)return null;
     const nameRight=Math.min(right,g.nameRight);
     if(nameRight-left<24)return null;
-    const x=Math.max(0,Math.min(innerWidth-1,(left+nameRight)/2)),y=Math.max(0,Math.min(innerHeight-1,(top+bottom)/2));
+    const x=Math.max(0,Math.min(innerWidth-1,(Math.max(left,g.nameLeft)+nameRight)/2)),y=Math.max(0,Math.min(innerHeight-1,(top+bottom)/2));
     const hit=document.elementFromPoint(x,y);
     // Reject the panel or another unrelated overlay occupying the name cell.
     if(!hit||host.contains(hit))return null;
