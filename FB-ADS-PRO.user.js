@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FB ADS PRO - Thong ke & danh gia
 // @namespace    https://github.com/datphuho88-dev/tampermonkey-scripts
-// @version      1.0.3
+// @version      1.0.4
 // @description  Compact Ads Manager dashboard, campaign highlight, Google Sheets export
 // @match        https://adsmanager.facebook.com/adsmanager/manage/*
 // @run-at       document-idle
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const VERSION='1.0.3', RAW='https://raw.githubusercontent.com/datphuho88-dev/tampermonkey-scripts/main/FB-ADS-PRO.user.js';
+  const VERSION='1.0.4', RAW='https://raw.githubusercontent.com/datphuho88-dev/tampermonkey-scripts/main/FB-ADS-PRO.user.js';
   const KEY='__FB_ADS_PRO__', scope=globalThis;
   if(scope[KEY]) scope[KEY].destroy();
   const read=(k,d)=>GM_getValue('fbadspro.'+k,d), save=(k,v)=>GM_setValue('fbadspro.'+k,v);
@@ -37,8 +37,11 @@
   root.append(rankLayer);
   const rankStyle=document.createElement('style');
   rankStyle.textContent='#panel{position:relative;z-index:2}.rank-layer{position:fixed;inset:0;pointer-events:none;z-index:1;overflow:hidden}.meta-rank,.rank-chip{font:bold 12px Arial,sans-serif;display:inline-flex;align-items:center;justify-content:center;color:#fff;border-radius:4px;min-width:20px;height:20px;line-height:20px;padding:0 3px;box-sizing:border-box;font-variant-numeric:tabular-nums}.meta-rank{position:absolute;box-shadow:0 0 0 1px #ffffffb0}.rank-chip{flex:none;margin-right:4px;font-size:12px;height:19px;min-width:21px}.name{display:flex;align-items:center;min-width:0}.name-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.ad.meta-hover{background:var(--sub);box-shadow:inset 0 0 0 2px #3b82f6}.head button[data-act="paint"]{font-size:13px;padding:4px}.head button[data-act="paint"].sel{color:var(--green)}';
+  rankStyle.textContent+='.meta-band{position:absolute;box-sizing:border-box;pointer-events:none}.meta-rank{z-index:2;min-width:20px;height:19px;line-height:19px}.meta-band.focus{outline:2px solid #2563eb;outline-offset:-2px;z-index:1}';
   root.append(rankStyle);
   let painted=new Set(), rowByElement=new WeakMap(), rankNumbers=new Map(), badgeFrame=0, metaHover=null;
+  const paintGeometry=new WeakMap();
+  let hoverKey=null, paintBounds=[], scrollScan=0;
   const markStyle=document.createElement('style');
   markStyle.textContent=[
     '[data-fbads-pro-tone="good"]{--fbads-tint:rgba(34,197,94,.14);--fbads-ink:#16a34a}',
@@ -118,7 +121,7 @@
       const r={left,right,top,bottom,width:right-left,height:bottom-top};
       if(r.width<1||r.height<1||r.bottom<0||r.top>innerHeight||r.right<0||r.left>innerWidth)continue;
       if(getComputedStyle(el).visibility==='hidden')continue;
-      items.push({s,el,r,x:r.left+r.width/2,y:r.top+r.height/2});
+      items.push({s,el,node,r,x:r.left+r.width/2,y:r.top+r.height/2});
     }
     const extra={'hanh dong':'actions','actions':'actions','cai dat ghi nhan':'attribution','attribution setting':'attribution','ket thuc':'end','ends':'end','lich chay':'schedule','schedule':'schedule','xep hang chat luong':'quality','quality ranking':'quality','luot nhap (tat ca)':'allclicks','clicks (all)':'allclicks'};
     function label(s){
@@ -265,7 +268,15 @@
       // If the grid has a real row container, highlight the full row as well.
       const row=t.el.closest('[role="row"],tr,[data-row-key]');
       if(row){const rr=row.getBoundingClientRect();if(rr.height>8&&rr.height<Math.max(80,step+15))cells.push(row);}
-      out.push({key,id,name,active,delivery,spend:spend??0,n,message,resultSource,budget:metric('budget'),daily:/hang ngay|daily/.test(norm(budgetRaw)),cost:metaCost,frequency:metric('frequency',true),ctr:metric('ctr',true),cpc:metric('cpc'),cpm:metric('cpm'),reach:metric('reach'),impressions:metric('impressions'),clicks:metric('clicks'),nc,cells});
+      const record={key,id,name,active,delivery,spend:spend??0,n,message,resultSource,budget:metric('budget'),daily:/hang ngay|daily/.test(norm(budgetRaw)),cost:metaCost,frequency:metric('frequency',true),ctr:metric('ctr',true),cpc:metric('cpc'),cpm:metric('cpm'),reach:metric('reach'),impressions:metric('impressions'),clicks:metric('clicks'),nc,cells};
+      // The name text is the stable anchor; a guessed cell can extend into Delivery.
+      const nameLeft=cols.name.header.left;
+      const next=cols.delivery||Object.values(cols).filter(v=>v.left>cols.name.left).sort((a,b)=>a.left-b.left)[0];
+      const nameRight=next?Math.min(next.left,next.header.left):cols.name.right;
+      const headerBottom=Math.max(cols.name.header.bottom,sh.r.bottom);
+      const right=Math.max(nameRight,...Object.values(cols).map(v=>v.right));
+      rememberGeometry(record,{anchor:t.el,node:t.node,anchorText:t.s,baseline:t.y,step,nameLeft,nameRight,right,headerBottom,maxY});
+      out.push(record);
     }
     return {out,cols};
   }
@@ -287,7 +298,7 @@
   }
   function scan(force=false){
     if(destroyed)return;
-    if(lastRoute!==route()){clearMarks();clearPaint();metaHover=null;pinned=null;expanded='';lastRoute=route();rows=[];}
+    if(lastRoute!==route()){clearMarks();clearPaint();metaHover=null;hoverKey=null;pinned=null;expanded='';lastRoute=route();rows=[];}
     const h=headers();
     const semanticReady=!!(h.name&&h.spend);
     const all=[...document.querySelectorAll('[role="gridcell"],[role="cell"],td')].filter(e=>e.getBoundingClientRect().width>0&&visible(e)&&!e.parentElement.closest('[role="gridcell"],[role="cell"],td'));
@@ -312,6 +323,9 @@
       const key=id?'id:'+id:'row:'+Math.round(y)+':'+name;
       if(seen.has(key))continue;seen.add(key);
       const r={key,id,name,active,delivery,spend:spend??0,n,message,resultSource,budget,daily,cost:parse(get('cost')),frequency:parse(get('frequency'),true),ctr:parse(get('ctr'),true),cpc:parse(get('cpc')),cpm:parse(get('cpm')),reach:parse(get('reach')),impressions:parse(get('impressions')),clicks:parse(get('clicks')),nc,cells};
+      const nr=nc.getBoundingClientRect();
+      const nameRight=h.delivery?Math.min(h.delivery.r.left,h.name.r.right):h.name.r.right;
+      rememberGeometry(r,{anchor:nc,baseline:nr.top+nr.height/2,step:nr.height||40,nameLeft:h.name.r.left,nameRight,right:Math.max(nameRight,...Object.values(h).map(v=>v.r.right),...cells.map(e=>e.getBoundingClientRect().right)),headerBottom:h.name.r.bottom,maxY:innerHeight,semantic:true});
       out.push(r);
     }
     let mode='Grid', columns=h;
@@ -347,58 +361,86 @@
   const ink=r=>({good:'#15803d',watch:'#a16207',bad:'#dc2626',unknown:'#707070'}[rank(r)]);
   function clearPaint(){
     for(const e of painted){e.removeAttribute('data-fbads-pro-tone');e.removeAttribute('data-fbads-pro-fill');e.removeAttribute('data-fbads-pro-name');}
-    painted.clear();rowByElement=new WeakMap();rankLayer.replaceChildren();
+    painted.clear();rowByElement=new WeakMap();rankLayer.replaceChildren();paintBounds=[];
     if(badgeFrame){cancelAnimationFrame(badgeFrame);badgeFrame=0;}
   }
   function rowElements(r){
     return [...new Set([r.nc,...r.cells])].filter(e=>e?.isConnected&&e!==document.body&&e!==document.documentElement);
   }
+  function rememberGeometry(r,g){
+    const step=Math.max(20,Math.min(100,g.step||40));
+    const samples=rowElements(r).map(e=>e.getBoundingClientRect()).filter(b=>b.height>=step*.78&&b.height<=step*1.17&&b.top<=g.baseline&&b.bottom>=g.baseline&&b.width>15);
+    const tops=samples.map(b=>b.top).sort((a,b)=>a-b);
+    let top=tops.length?tops[Math.floor(tops.length/2)]:g.baseline-(g.semantic?step*.5:step*.30);
+    // Use a common height for every row. Clamp only at the visible table edge.
+    if(Math.abs(top-g.headerBottom)<step*.4)top=g.headerBottom;
+    const a=g.anchor.getBoundingClientRect();
+    paintGeometry.set(r,{...g,step,top,anchorTop:a.top,anchorLeft:a.left});
+  }
   function applyPaint(){
     clearPaint();
     rankNumbers=new Map(ranked(rows.filter(r=>!cfg.active||r.active===true)).map((r,i)=>[r.key,i+1]));
-    const owners=new Map();
-    for(const r of rows)for(const e of rowElements(r)){
-      if(!owners.has(e))owners.set(e,r);
-      else if(owners.get(e)!==r)owners.set(e,null);
-    }
-    for(const [e,r] of owners){
-      if(!r)continue;
-      rowByElement.set(e,r);
-      if(!cfg.paint)continue;
-      const box=e.getBoundingClientRect();
-      if(box.height>100||box.height<=0||box.width<=0)continue;
-      e.setAttribute('data-fbads-pro-tone',rank(r));
-      if(cfg.paintMode==='row')e.setAttribute('data-fbads-pro-fill','');
-      if(e===r.nc)e.setAttribute('data-fbads-pro-name','');
-      painted.add(e);
-    }
     queueBadges();
   }
   function queueBadges(){
     if(destroyed||badgeFrame)return;
     badgeFrame=requestAnimationFrame(()=>{badgeFrame=0;drawBadges();});
   }
+  const tints={good:'rgba(34,197,94,.12)',watch:'rgba(234,179,8,.16)',bad:'rgba(239,68,68,.12)',unknown:'rgba(128,128,128,.07)'};
+  function boundsFor(r){
+    const g=paintGeometry.get(r);if(!g||!g.anchor?.isConnected)return null;
+    if(g.node&&(!g.node.isConnected||g.node.nodeValue?.trim()!==g.anchorText))return null;
+    const a=g.anchor.getBoundingClientRect();
+    if(a.width<1||a.height<1)return null;
+    const dy=a.top-g.anchorTop,dx=a.left-g.anchorLeft;
+    // Geometry is measured again on scrolling, rather than extending a guessed
+    // name cell into its neighbours. Do not let a band cover a clipped grid.
+    if(Math.abs(dx)>2||Math.abs(dy)>2)return null;
+    let left=Math.max(0,g.nameLeft),right=Math.min(innerWidth,g.right),top=Math.max(0,g.headerBottom,g.top),bottom=Math.min(innerHeight,g.maxY,g.top+g.step);
+    for(let e=g.anchor;e&&e!==document.body;e=e.parentElement){
+      const b=e.getBoundingClientRect(),s=getComputedStyle(e);
+      if(b.width>g.nameRight-g.nameLeft+40&&/hidden|clip|scroll|auto/.test(s.overflowX)){left=Math.max(left,b.left);right=Math.min(right,b.right);}
+      if(b.height>g.step*2&&/hidden|clip|scroll|auto/.test(s.overflowY)){top=Math.max(top,b.top);bottom=Math.min(bottom,b.bottom);}
+    }
+    if(right-left<20||bottom-top<8)return null;
+    const nameRight=Math.min(right,g.nameRight);
+    if(nameRight-left<24)return null;
+    const x=Math.max(0,Math.min(innerWidth-1,(left+nameRight)/2)),y=Math.max(0,Math.min(innerHeight-1,(top+bottom)/2));
+    const hit=document.elementFromPoint(x,y);
+    // Reject the panel or another unrelated overlay occupying the name cell.
+    if(!hit||host.contains(hit))return null;
+    return {r,left,right,top,bottom,nameRight};
+  }
   function drawBadges(){
-    rankLayer.replaceChildren();
-    if(!cfg.paint)return;
+    rankLayer.replaceChildren();paintBounds=[];
     const frag=document.createDocumentFragment();
     for(const r of rows){
-      const n=rankNumbers.get(r.key);
-      if(!n||!r.nc?.isConnected||rowByElement.get(r.nc)!==r)continue;
-      const box=r.nc.getBoundingClientRect();
-      if(box.width<12||box.height<8||box.height>100||box.bottom<0||box.top>innerHeight||box.right<0||box.left>innerWidth)continue;
-      // Don't draw over clipped, virtualized rows or above sticky table headers.
-      const x=Math.max(0,Math.min(innerWidth-2,box.left+Math.min(8,box.width/2)));
-      const y=box.top+box.height/2;
-      const hit=document.elementFromPoint(x,Math.max(0,Math.min(innerHeight-1,y)));
-      if(!hit||(!r.nc.contains(hit)&&!hit.contains(r.nc)))continue;
-      const b=document.createElement('span');
-      b.className='meta-rank';b.textContent=String(n);b.style.background=ink(r);
-      // Use the right edge of the name cell so the switch and campaign link start remain untouched.
-      const w=n>=100?28:22;
-      b.style.left=Math.max(0,Math.min(innerWidth-w,box.right-w-3))+'px';
-      b.style.top=Math.max(0,Math.min(innerHeight-20,y-10))+'px';
-      frag.append(b);
+      const b=boundsFor(r);if(!b)continue;
+      paintBounds.push(b);
+    }
+    paintBounds.sort((a,b)=>a.top-b.top);
+    // Keep neighbouring bands exactly adjacent, without overlap or gaps.
+    for(let i=0;i<paintBounds.length-1;i++){
+      const a=paintBounds[i],b=paintBounds[i+1];
+      if(Math.abs(a.bottom-b.top)<Math.max(4,(a.bottom-a.top)*.25))a.bottom=b.top;
+    }
+    for(const b of paintBounds){
+      const r=b.r,n=rankNumbers.get(r.key),focus=r.key===(hoverKey||metaHover||pinned);
+      if(cfg.paint||focus){
+        const band=document.createElement('div');
+        band.className='meta-band'+(focus?' focus':'');
+        Object.assign(band.style,{left:b.left+'px',top:b.top+'px',width:(b.right-b.left)+'px',height:(b.bottom-b.top)+'px',background:cfg.paint&&cfg.paintMode==='row'?tints[rank(r)]:'transparent',borderLeft:cfg.paint?'3px solid '+ink(r):'none'});
+        frag.append(band);
+      }
+      if(!cfg.paint||!n)continue;
+      const badge=document.createElement('span'),w=n>=100?28:22;
+      badge.className='meta-rank';badge.textContent=String(n);badge.style.background=ink(r);
+      // Every number uses the exact same name-column boundary, independent
+      // of whether the campaign name is short, long, or ellipsized.
+      badge.style.width=w+'px';
+      badge.style.left=Math.max(b.left+2,b.nameRight-w-6)+'px';
+      badge.style.top=(b.top+(b.bottom-b.top-19)/2)+'px';
+      frag.append(badge);
     }
     rankLayer.append(frag);
   }
@@ -417,17 +459,17 @@
     }
     if(r)locate(r);else if(pinned)locate(rows.find(a=>a.key===pinned));else clearMarks();
   }
-  function eventRow(e){
-    for(let el=e;el&&el!==document.body;el=el.parentElement){
-      const r=rowByElement.get(el);if(r)return r;
-    }
-    return null;
+  function eventRow(e,x,y){
+    if(!e||host.contains(e)||!Number.isFinite(x)||!Number.isFinite(y))return null;
+    return paintBounds.find(b=>x>=b.left&&x<b.right&&y>=b.top&&y<b.bottom)?.r||null;
   }
-  function clearMarks(){for(const e of marks)e.classList.remove('fbads-pro-mark');marks=[];}
-  function locate(r,scroll=false){clearMarks();if(!r)return;let current=rows.find(a=>a.key===r.key)|| (r.id?rows.find(a=>a.id===r.id):null);
+  function clearMarks(){for(const e of marks)e.classList.remove('fbads-pro-mark');marks=[];hoverKey=null;queueBadges();}
+  function locate(r,scroll=false){
+    clearMarks();if(!r)return;
+    const current=rows.find(a=>a.key===r.key)||(r.id?rows.find(a=>a.id===r.id):null);
     if(!current||!current.nc.isConnected){status='Dòng không còn hiển thị; cuộn Meta và Quét lại';updateStatus();return;}
-    marks=[...new Set([current.nc,...current.cells.filter(e=>e.isConnected)])];for(const e of marks)e.classList.add('fbads-pro-mark');
-    if(scroll)current.nc.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});
+    hoverKey=current.key;queueBadges();
+    if(scroll)(paintGeometry.get(current)?.anchor||current.nc).scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});
   }
   function updateStatus(){const e=root.getElementById('status');if(e)e.textContent='● '+status;}
   function persist(){save('cfg',cfg);}
@@ -534,26 +576,28 @@
   on(root,'input',e=>{const t=e.target;if(t.id==='target'){const v=Number(t.value);if(v>0){cfg.target=v;persist();}}if(settingsDraft){if(t.id==='endpoint'||t.id==='secret')settingsDraft[t.id]=t.value.trim();if(t.id==='auto')settingsDraft.auto=t.checked;if(t.dataset.brand)settingsDraft.targets[t.dataset.brand]=Number(t.value)||0;}});
   on(root,'change',e=>{if(e.target.id==='target')render();if(e.target.id==='range')changeRange(e.target.value);});
   on(root,'pointerover',e=>{const ad=e.target.closest('[data-row]');if(ad&&!ad.contains(e.relatedTarget))locate(rows[Number(ad.dataset.row)]);});
-  on(document,'pointerover',e=>{
+  on(document,'pointermove',e=>{
     if(host.contains(e.target))return;
-    const r=eventRow(e.target);if(r)updateMetaHover(r,true);else if(metaHover)updateMetaHover(null);
-  });
-  on(document,'pointerout',e=>{
-    if(!metaHover)return;
-    const next=eventRow(e.relatedTarget);
-    if(next?.key!==metaHover)updateMetaHover(next,true);
-  });
-  on(document,'scroll',queueBadges,{capture:true,passive:true});
+    const r=eventRow(e.target,e.clientX,e.clientY);
+    if(r)updateMetaHover(r,true);else if(metaHover)updateMetaHover(null);
+  },{passive:true});
+  on(document,'pointerout',e=>{if(!e.relatedTarget&&metaHover)updateMetaHover(null);});
+  on(document,'scroll',e=>{
+    if(host.contains(e.target))return;
+    rankLayer.replaceChildren();paintBounds=[];
+    clearTimeout(scrollScan);
+    scrollScan=setTimeout(()=>{if(!destroyed)scan(false);},160);
+  },{capture:true,passive:true});
   on(root,'pointerout',e=>{const ad=e.target.closest('[data-row]');if(ad&&!ad.contains(e.relatedTarget)){if(pinned)locate(rows.find(r=>r.key===pinned));else clearMarks();}});
   on(root,'keydown',e=>{const ad=e.target.closest('[data-row]');if(ad&&(e.key==='Enter'||e.key===' ')){e.preventDefault();ad.click();}if(e.key==='Escape'){pinned=null;clearMarks();render();}});
   on(root,'pointerdown',e=>{if(!e.target.closest('.head')||e.target.closest('button')||e.button!==0)return;const r=host.getBoundingClientRect();drag={dx:e.clientX-r.left,dy:e.clientY-r.top};e.preventDefault();});
   on(window,'pointermove',e=>{if(!drag)return;cfg.x=Math.max(0,Math.min(innerWidth-host.offsetWidth,e.clientX-drag.dx));cfg.y=Math.max(0,Math.min(innerHeight-host.offsetHeight,e.clientY-drag.dy));place();});
   on(window,'pointerup',()=>{if(drag){drag=null;persist();}});
-  on(window,'resize',()=>{place();queueBadges();});
+  on(window,'resize',()=>{place();clearTimeout(scrollScan);scrollScan=setTimeout(()=>scan(false),160);});
   let scheduled=0;
   function schedule(){if(destroyed||!cfg.auto||settings||root.activeElement?.matches('input,select')||drag)return;clearTimeout(scheduled);scheduled=setTimeout(()=>scan(false),450);}
   observer=new MutationObserver(schedule);observer.observe(document.body,{childList:true,subtree:true,characterData:true});
   timer=setInterval(()=>{if(!settings&&!drag&&!root.activeElement?.matches('input,select')&&(cfg.auto||route()!==lastRoute))scan(false);},3500);
-  scope[KEY]={destroy(){destroyed=true;abort.abort();observer?.disconnect();clearInterval(timer);clearTimeout(scheduled);clearMarks();clearPaint();markStyle.remove();host.remove();if(scope[KEY]===this)delete scope[KEY];}};
+  scope[KEY]={destroy(){destroyed=true;abort.abort();observer?.disconnect();clearInterval(timer);clearTimeout(scheduled);clearTimeout(scrollScan);clearMarks();clearPaint();markStyle.remove();host.remove();if(scope[KEY]===this)delete scope[KEY];}};
   render();scan(true);
 })();
